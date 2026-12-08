@@ -1,7 +1,7 @@
 name: Windows exe yigish
 on: [push, workflow_dispatch]
 permissions:
-  contents: read
+  contents: write
 jobs:
   build:
     runs-on: windows-latest
@@ -17,3 +17,8 @@ jobs:
         with:
           name: BarmoqGeometriya
           path: dist/BarmoqGeometriya.exe
+      - name: Releases bolimiga joylash
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v0.1.${{ github.run_number }}" dist/BarmoqGeometriya.exe --target "$GITHUB_SHA" --title "Sinov versiyasi 0.1.${{ github.run_number }}" --notes "Windows uchun sinov versiyasi. Faylni yuklab, ishga tushiring."
