@@ -6,13 +6,18 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+from PIL import Image
 
 import econ
 import geometry
 
-W, H, BAR, BH = 1280, 720, 150, 60
+W, H, BAR, BH, MH = 1280, 720, 150, 90, 60
+BUTTONS = ["QALAM", "BOYASH", "SURISH", "OCHIRISH", "ORQAGA", "OLDINGA", "MODEL", "MENYU"]
+MORE = ["SHAKL", "NUQTA", "RANG", "PROYEKTOR", "DOSKA", "KAMERA", "QOL",
+        "TOZALASH", "PDF", "RASM", "CHIQISH"]
 TOOLS = ["QALAM", "SHAKL", "BOYASH", "SURISH", "NUQTA", "OCHIRISH"]
-BUTTONS = TOOLS + ["RANG", "MODEL", "ORQAGA", "TOZALASH", "DOSKA", "SAQLASH"]
+PAGER, PY, PW = ["<", "", ">", "+"], 672, 60
+PX = W - PW * len(PAGER)
 COLORS = [(0, 200, 255), (230, 120, 30), (60, 60, 230), (60, 160, 40), (200, 60, 170)]
 DWELL = 0.7
 FONT = cv2.FONT_HERSHEY_SIMPLEX
@@ -52,20 +57,27 @@ def smooth(points):
 
 class Board:
     def __init__(self):
-        self.objects, self.fills, self.history = [], [], []
+        self.objects, self.fills, self.history, self.future = [], [], [], []
         self.model = None
-        self.tool, self.color, self.back = "QALAM", 0, 0
+        self.pages, self.page = [None], 0
+        self.tool, self.color, self.back = "QALAM", 0, 2
+        self.big, self.camera, self.hand, self.quit = False, True, True, False
         self.stroke, self.drag = [], None
-        self.menu = False
+        self.menu = None
         self.cursor, self.pressed, self.missed = None, False, 0
         self.dwell_from, self.dwell_at, self.fired = 0.0, None, False
         self.message, self.message_until = "", 0.0
+        self.asked = (None, 0.0)
         self.version, self.cache = 0, (None, [])
 
     # ---------- holat ----------
+    def snapshot(self):
+        return copy.deepcopy((self.objects, self.fills, self.model))
+
     def remember(self):
-        self.history.append(copy.deepcopy((self.objects, self.fills, self.model)))
+        self.history.append(self.snapshot())
         del self.history[:-30]
+        self.future = []
 
     def changed(self):
         self.version += 1
@@ -73,10 +85,25 @@ class Board:
     def say(self, text):
         self.message, self.message_until = text, time.monotonic() + 2.5
 
-    def undo(self):
-        if self.history:
-            self.objects, self.fills, self.model = self.history.pop()
+    def confirm(self, name):
+        """Xavfli amal 3 soniya ichida ikki marta bosilsa bajariladi."""
+        if self.asked[0] == name and time.monotonic() - self.asked[1] < 3:
+            self.asked = (None, 0.0)
+            return True
+        self.asked = (name, time.monotonic())
+        self.say("Tasdiqlash uchun yana bir marta bosing")
+        return False
+
+    def undo(self, source=None, target=None):
+        source = self.history if source is None else source
+        target = self.future if target is None else target
+        if source:
+            target.append(self.snapshot())
+            self.objects, self.fills, self.model = source.pop()
             self.changed()
+
+    def redo(self):
+        self.undo(self.future, self.history)
 
     def clear(self):
         self.remember()
@@ -91,43 +118,127 @@ class Board:
         self.tool = "SURISH"
         self.changed()
 
+    # ---------- sahifalar ----------
+    def state(self):
+        return (self.objects, self.fills, self.model, self.history, self.future)
+
+    def restore(self, state):
+        state = state or ([], [], None, [], [])
+        self.objects, self.fills, self.model, self.history, self.future = state
+        self.stroke, self.drag = [], None
+        self.changed()
+
+    def go(self, index):
+        if 0 <= index < len(self.pages) and index != self.page:
+            self.pages[self.page] = self.state()
+            self.page = index
+            self.restore(self.pages[index])
+
+    def new_page(self):
+        self.pages[self.page] = self.state()
+        self.page += 1
+        self.pages.insert(self.page, None)
+        self.restore(None)
+
     # ---------- tugmalar ----------
     def button_at(self, point):
         x, y = point
         if x < BAR:
             return ("bar", min(int(y // BH), len(BUTTONS) - 1))
+        if y >= PY and x >= PX:
+            return ("pager", min(int((x - PX) // PW), len(PAGER) - 1))
         if self.menu and x < BAR + 220:
-            i = int(y // BH)
-            if 0 <= i < len(econ.MODELS):
-                return ("menu", i)
+            i = int(y // MH)
+            if 0 <= i < len(self.items()):
+                return (self.menu, i)
         return None
+
+    def items(self):
+        return [n for n, _ in econ.MODELS] if self.menu == "model" else MORE
 
     def press_button(self, hit):
         where, i = hit
-        if where == "menu":
-            self.menu = False
+        if where == "pager":
+            self.menu = None
+            if PAGER[i] == "<":
+                self.go(self.page - 1)
+            elif PAGER[i] == ">":
+                self.go(self.page + 1)
+            elif PAGER[i] == "+":
+                self.new_page()
+            return
+        if where == "model":
+            self.menu = None
             self.load(i)
             return
-        name = BUTTONS[i]
-        self.menu = name == "MODEL" and not self.menu
+        name = BUTTONS[i] if where == "bar" else MORE[i]
+        if name in ("MODEL", "MENYU"):
+            target = "model" if name == "MODEL" else "more"
+            self.menu = None if self.menu == target else target
+            return
+        self.menu = None
+        self.action(name)
+
+    def action(self, name):
         if name in TOOLS:
             self.tool = name
         elif name == "RANG":
             self.color = (self.color + 1) % len(COLORS)
+            self.menu = "more"
         elif name == "ORQAGA":
             self.undo()
+        elif name == "OLDINGA":
+            self.redo()
         elif name == "TOZALASH":
-            self.clear()
+            if self.confirm(name):
+                self.clear()
+            else:
+                self.menu = "more"
+        elif name == "CHIQISH":
+            if self.confirm(name):
+                self.quit = True
+            else:
+                self.menu = "more"
+        elif name == "PROYEKTOR":
+            self.big = not self.big
         elif name == "DOSKA":
-            self.back = (self.back + 1) % 3
-        elif name == "SAQLASH":
+            self.back = {2: 1, 1: 0, 0: 2}[self.back]
+        elif name == "KAMERA":
+            self.camera = not self.camera
+        elif name == "QOL":
+            self.hand = not self.hand
+            self.say("Qol boshqaruvi " + ("yoqildi" if self.hand else "ochirildi (H)"))
+        elif name == "PDF":
+            self.export_pdf()
+        elif name == "RASM":
             self.save()
 
+    def picture(self):
+        return self.render(np.full((H, W, 3), 255, np.uint8), back=2, ui=False)
+
     def save(self):
-        img = self.render(np.full((H, W, 3), 255, np.uint8), back=2, ui=False)
         path = save_folder() / f"chizma_{time.strftime('%Y%m%d_%H%M%S')}.png"
         try:
-            path.write_bytes(cv2.imencode(".png", img)[1].tobytes())
+            path.write_bytes(cv2.imencode(".png", self.picture())[1].tobytes())
+            self.say("Saqlandi: " + path.name)
+        except OSError:
+            self.say("Saqlab bolmadi")
+
+    def export_pdf(self):
+        """Bosh bolmagan hamma sahifalar bitta PDF faylga."""
+        self.pages[self.page] = current = self.state()
+        images = []
+        for state in self.pages:
+            if state and (state[0] or state[2]):
+                self.restore(state)
+                images.append(Image.fromarray(cv2.cvtColor(self.picture(), cv2.COLOR_BGR2RGB)))
+        self.restore(current)
+        if not images:
+            self.say("Saqlaydigan chizma yoq")
+            return
+        path = save_folder() / f"dars_{time.strftime('%Y%m%d_%H%M%S')}.pdf"
+        try:
+            images[0].save(path, save_all=True, append_images=images[1:], resolution=110)
             self.say("Saqlandi: " + path.name)
         except OSError:
             self.say("Saqlab bolmadi")
@@ -169,7 +280,7 @@ class Board:
         self.dwell_at = None
         if hit:
             return
-        self.menu = False
+        self.menu = None
         if self.tool in ("QALAM", "SHAKL"):
             if self.stroke and not mouse:
                 point = (self.stroke[-1] + point) / 2
@@ -194,7 +305,7 @@ class Board:
         if hit:
             self.press_button(hit)
         else:
-            self.menu = False
+            self.menu = None
             self.fill(point)
 
     def _release(self):
@@ -277,11 +388,14 @@ class Board:
 
     # ---------- chizish ----------
     def render(self, frame, back=None, ui=True):
+        video = frame
         back = self.back if back is None else back
         img = frame if back == 0 else np.full((H, W, 3), 0 if back == 1 else 255, np.uint8)
         ink = (30, 30, 30) if back == 2 else (255, 255, 255)
+        line, font = (6, 1.3) if self.big else (3, 1.0)
 
         def text(s, pos, color=ink, size=0.7, thick=2):
+            size, thick = size * font, thick + (1 if self.big else 0)
             org = (int(pos[0]), int(pos[1]))
             if back == 0:
                 cv2.putText(img, s, org, FONT, size, (0, 0, 0), thick + 3, cv2.LINE_AA)
@@ -302,8 +416,8 @@ class Board:
             ylab, xlab, title = self.model
             o = (econ.X0, econ.Y0)
             top, right = (econ.X0, econ.Y0 - econ.H - 40), (econ.X0 + econ.W + 40, econ.Y0)
-            cv2.arrowedLine(img, o, top, ink, 3, cv2.LINE_AA, tipLength=0.025)
-            cv2.arrowedLine(img, o, right, ink, 3, cv2.LINE_AA, tipLength=0.017)
+            cv2.arrowedLine(img, o, top, ink, line, cv2.LINE_AA, tipLength=0.025)
+            cv2.arrowedLine(img, o, right, ink, line, cv2.LINE_AA, tipLength=0.017)
             text(ylab, (top[0] - 60, top[1] - 8))
             text(xlab, (right[0] - 180, right[1] + 35))
             text("0", (o[0] - 22, o[1] + 25))
@@ -317,12 +431,12 @@ class Board:
                              tuple(g[min(i + 3, len(g) - 1)].astype(int)), (150, 150, 150), 2)
             if o["kind"] in ("triangle", "quad"):
                 pts = o["pts"].astype(np.int32)
-                cv2.polylines(img, [pts], True, o["color"], 3, cv2.LINE_AA)
+                cv2.polylines(img, [pts], True, o["color"], line, cv2.LINE_AA)
                 for pt, ang in zip(pts, geometry.angles(pts)):
                     pos = pt + (pts.mean(axis=0) - pt) * 0.25
                     text(str(ang), (pos[0] - 12, pos[1] + 6))
             else:
-                cv2.polylines(img, [outline(o).astype(np.int32)], False, o["color"], 3, cv2.LINE_AA)
+                cv2.polylines(img, [outline(o).astype(np.int32)], False, o["color"], line, cv2.LINE_AA)
             if o["label"]:
                 end = o["pts"][o.get("at", -1)]
                 text(o["label"], (min(end[0] + 8, W - 110), max(end[1] - 8, 75)), o["color"], 0.8)
@@ -334,12 +448,12 @@ class Board:
             cv2.circle(img, (x, y), 7, ink, -1, cv2.LINE_AA)
             n = str(i + 1) if len(self.equilibria()) > 1 else ""
             text("E" + n, (x + 12, y + 6))
-            text("P" + (n or "*"), (econ.X0 - 45, y + 6))
+            text("P" + (n or "*"), (econ.X0 - 45 * font, y + 6))
             text("Q" + (n or "*"), (x - 15, econ.Y0 + 28))
 
         if len(self.stroke) > 1:
             cv2.polylines(img, [np.array(self.stroke, np.int32)], False,
-                          COLORS[self.color], 3, cv2.LINE_AA)
+                          COLORS[self.color], line, cv2.LINE_AA)
 
         if not ui:
             return img
@@ -355,18 +469,29 @@ class Board:
                 v = (econ.Y0 - p[1]) / econ.H * 100
                 text(f"x={u:.0f}  y={v:.0f}", (x + 12, y - 12))
 
+        def button(x, y, w, h, label, fill, size=0.6):
+            cv2.rectangle(img, (x, y), (x + w - 4, y + h - 3), fill, -1)
+            cv2.putText(img, label, (x + 10, y + h // 2 + 7), FONT, size,
+                        (255, 255, 255), 2, cv2.LINE_AA)
+
+        if back != 0 and self.camera:  # burchakdagi kichik kamera oynasi
+            img[6:114, W - 198:W - 6] = cv2.resize(video, (192, 108))
+        on, off = (0, 140, 255), (60, 60, 60)
         for i, name in enumerate(BUTTONS):
-            active = name == self.tool
-            cv2.rectangle(img, (0, i * BH), (BAR - 4, (i + 1) * BH - 3),
-                          (0, 140, 255) if active else (60, 60, 60), -1)
-            cv2.putText(img, name, (10, i * BH + 37), FONT, 0.6, (255, 255, 255), 2, cv2.LINE_AA)
-            if name == "RANG":
-                cv2.circle(img, (BAR - 30, i * BH + 30), 14, COLORS[self.color], -1)
+            label, active = name, name == self.tool
+            if name == "MENYU" and self.tool in MORE:
+                label, active = self.tool, True
+            button(0, i * BH, BAR, BH, label, on if active else off)
+        for i, name in enumerate(PAGER):
+            button(PX + i * PW, PY, PW, H - PY, name or f"{self.page + 1}/{len(self.pages)}",
+                   off, 0.55 if not name else 0.8)
         if self.menu:
-            for i, (name, _) in enumerate(econ.MODELS):
-                cv2.rectangle(img, (BAR, i * BH), (BAR + 216, (i + 1) * BH - 3), (90, 60, 30), -1)
-                cv2.putText(img, name, (BAR + 12, i * BH + 37), FONT, 0.7,
-                            (255, 255, 255), 2, cv2.LINE_AA)
+            for i, name in enumerate(self.items()):
+                state = {"PROYEKTOR": self.big, "KAMERA": self.camera, "QOL": self.hand}
+                label = name + (": ha" if state[name] else ": yoq") if name in state else name
+                button(BAR, i * MH, 220, MH, label, on if name == self.tool else (90, 60, 30))
+                if name == "RANG":
+                    cv2.circle(img, (BAR + 180, i * MH + 30), 14, COLORS[self.color], -1)
         if time.monotonic() < self.message_until:
             text(self.message, (450, 700), (0, 140, 255), 0.8)
         if self.cursor is not None:

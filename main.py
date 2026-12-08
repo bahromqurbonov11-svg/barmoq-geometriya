@@ -13,6 +13,11 @@ from board import Board, H, W
 MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
              "hand_landmarker/float16/latest/hand_landmarker.task")
 WINDOW = "Barmoq geometriya"
+# Page Up / Page Down va chap / ong strelka kodlari (Windows va Linux)
+PREVIOUS = {0x210000, 0x250000, 65365, 65361}
+NEXT = {0x220000, 0x270000, 65366, 65363}
+KEYS = {"z": "ORQAGA", "y": "OLDINGA", "c": "TOZALASH", "s": "RASM", "p": "PDF",
+        "b": "DOSKA", "h": "QOL", "k": "KAMERA", "m": "PROYEKTOR", "q": "CHIQISH"}
 
 
 def model_bytes():
@@ -112,28 +117,34 @@ def main():
                     mode = gesture(lm)
                     tip = lm[9] if mode == "erase" else lm[8]
                     point = (stretch(tip.x, W), stretch(tip.y, H))
-                board.pointer(mode, point)
+                if board.hand:
+                    board.pointer(mode, point)
+                else:
+                    board.pointer("idle", None)
+                    board.cursor = None
 
             cv2.imshow(WINDOW, board.render(frame))
             frames += 1
             if frames == 10:  # ochilganda oldinga chiqsin, keyin boshqa oynalarga xalaqit bermasin
                 cv2.setWindowProperty(WINDOW, cv2.WND_PROP_TOPMOST, 0)
 
-            key = cv2.waitKey(1) & 0xFF
-            if key in (ord("q"), 27) or cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
-                break
-            if key == ord("z"):
-                board.undo()
-            elif key == ord("c"):
-                board.clear()
-            elif key == ord("s"):
-                board.save()
-            elif key == ord("b"):
-                board.back = (board.back + 1) % 3
-            elif key == ord("f"):
+            code = cv2.waitKeyEx(1)
+            if code in PREVIOUS:  # prezentatsiya pulti yoki strelkalar
+                board.go(board.page - 1)
+            elif code in NEXT:
+                if board.page == len(board.pages) - 1 and (board.objects or board.model):
+                    board.new_page()
+                else:
+                    board.go(board.page + 1)
+            key = chr(code & 0xFF).lower() if 0 <= code < 256 else ""
+            if key in KEYS:
+                board.action(KEYS[key])
+            elif key == "f":
                 full = not full
                 cv2.setWindowProperty(WINDOW, cv2.WND_PROP_FULLSCREEN,
                                       cv2.WINDOW_FULLSCREEN if full else cv2.WINDOW_NORMAL)
+            if board.quit or cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
+                break
     camera.release()
     cv2.destroyAllWindows()
 

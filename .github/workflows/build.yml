@@ -21,4 +21,4 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "v0.1.${{ github.run_number }}" dist/BarmoqGeometriya.exe --target "$GITHUB_SHA" --title "Sinov versiyasi 0.1.${{ github.run_number }}" --notes "Windows uchun sinov versiyasi. Faylni yuklab, ishga tushiring."
+        run: gh release create "v0.2.${{ github.run_number }}" dist/BarmoqGeometriya.exe --target "$GITHUB_SHA" --title "Sinov versiyasi 0.2.${{ github.run_number }}" --notes "Windows uchun sinov versiyasi. Faylni yuklab, ishga tushiring."
