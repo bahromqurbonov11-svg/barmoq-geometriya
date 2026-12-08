@@ -1,24 +1,22 @@
-# Barmoq geometriya (sinov versiyasi)
+# Barmoq geometriya: iqtisodiy chizmalar
 
-Veb-kamera oldida barmoq bilan chiziladi. Chizilgan shakl aylana, uchburchak,
-tortburchak yoki togri chiziqqa togrilanadi, burchaklari korsatiladi.
-
-## Ishga tushirish (Windows, Python 3.12)
-
-    pip install -r requirements.txt
-    python main.py
-
-Birinchi ishga tushirishda qol modeli yuklanadi (internet kerak), keyin internetsiz ishlaydi.
+Veb-kamera oldida barmoq bilan yoki sichqoncha bilan chiziladi. Internet shart emas.
 
 ## Boshqaruv
 
-- Faqat korsatkich barmoq: chizish
-- Ikki barmoq yoki musht: toxtash (shakl togrilanadi)
-- Ochiq kaft: ochirish
-- Z: oxirgisini bekor qilish, C: tozalash, S: rasmga saqlash
-- T: avtomatik togrilashni yoqish/ochirish, B: qora doska, Q: chiqish
+- Faqat korsatkich barmoq: bosish va chizish. Tugma ustida 0.7 soniya tutib turilsa, bosiladi.
+- Ikki barmoq: bosmasdan yurish. Ochiq kaft: ochirish.
+- Klaviatura: Z orqaga, C tozalash, S saqlash, B doska, F toliq ekran, Q chiqish.
 
-## GitHub orqali .exe olish
+## Asboblar
 
-Fayllarni repozitoriyga joylang (`.github` papkasi bilan). Actions bolimida
-yigish tugagach, `BarmoqGeometriya` artefaktini yuklab oling.
+QALAM (silliq egri chiziq), SHAKL (geometrik shaklga togrilash), BOYASH (yopiq sohani boyash),
+SURISH (chiziqni siljitish), NUQTA (egri chiziqdagi nuqta), OCHIRISH.
+
+MODEL: talab-taklif, Lafer, PPF, xarajatlar, AD-AS, Lorens, byudjet, bosh oqlar.
+Grafiklar sxematik, aniq malumotlarga asoslanmagan.
+
+## Koddan ishga tushirish
+
+    pip install -r requirements.txt
+    python main.py

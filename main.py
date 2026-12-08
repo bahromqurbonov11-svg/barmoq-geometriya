@@ -8,19 +8,18 @@ import cv2
 import mediapipe as mp
 import numpy as np
 
-import geometry
+from board import Board, H, W
 
 MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
              "hand_landmarker/float16/latest/hand_landmarker.task")
 WINDOW = "Barmoq geometriya"
-HELP = "1 barmoq: chizish | 2 barmoq: toxtash | kaft: ochirish | Z C S T B Q"
 
 
 def model_bytes():
     base = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
     path = base / "hand_landmarker.task"
     if not path.exists():
-        print("Model yuklanmoqda (faqat birinchi marta internet kerak)...")
+        print("Model yuklanmoqda (faqat birinchi marta internet kerak)...", flush=True)
         tmp = path.with_suffix(".tmp")
         urllib.request.urlretrieve(MODEL_URL, tmp)
         tmp.replace(path)
@@ -39,49 +38,25 @@ def gesture(lm):
     return "idle"
 
 
-class Board:
-    def __init__(self):
-        self.shapes, self.stroke = [], []
-        self.correct = True
-        self.missed = 0
-
-    def update(self, mode, point):
-        if mode == "draw":
-            self.missed = 0
-            if self.stroke:  # titrashni kamaytirish
-                last = np.array(self.stroke[-1])
-                point = tuple(last * 0.5 + np.array(point) * 0.5)
-            self.stroke.append(point)
-            return
-        self.missed += 1
-        if self.missed >= 5:  # qisqa uzilish chiziqni bolmasin
-            self.finish()
-        if mode == "erase":
-            self.finish()
-            self.shapes = [s for s in self.shapes if not near(s, point)]
-
-    def finish(self):
-        if len(self.stroke) > 2:
-            shape = (geometry.recognize(self.stroke) if self.correct
-                     else ("free", np.array(self.stroke)))
-            self.shapes.append(shape)
-        self.stroke = []
+def fit(frame):
+    """Kamera tasvirini nisbatini buzmay 1280x720 ga keltirish (ortigi qirqiladi)."""
+    h, w = frame.shape[:2]
+    k = max(W / w, H / h)
+    big = cv2.resize(frame, (round(w * k), round(h * k)))
+    y, x = (big.shape[0] - H) // 2, (big.shape[1] - W) // 2
+    return big[y:y + H, x:x + W].copy()
 
 
-def near(shape, point, radius=50):
-    kind, data = shape
-    p = np.array(point, dtype=float)
-    if kind == "circle":
-        return abs(np.linalg.norm(p - data[0]) - data[1]) < radius
-    pts = np.array(data, dtype=float)
-    if kind in ("triangle", "quad"):
-        pts = np.vstack([pts, pts[:1]])
-    for a, b in zip(pts[:-1], pts[1:]):
-        ab = b - a
-        t = np.clip((p - a).dot(ab) / max(ab.dot(ab), 1e-9), 0, 1)
-        if np.linalg.norm(p - (a + t * ab)) < radius:
-            return True
-    return False
+def stretch(v, size):
+    """Kadr chetiga yetish oson bolishi uchun orta 80% butun ekranga yoyiladi."""
+    return float(np.clip((v - 0.1) / 0.8, 0, 1) * (size - 1))
+
+
+def fail(text):
+    if sys.platform == "win32":
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, text, WINDOW, 0x10)
+    sys.exit(text)
 
 
 def main():
@@ -95,57 +70,70 @@ def main():
     camera.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
     camera.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
     if not camera.isOpened():
-        sys.exit("Kamera ochilmadi. Boshqa raqam bilan sinang: python main.py 1")
+        fail("Kamera ochilmadi. Boshqa dastur kamerani band qilmaganini tekshiring.")
 
-    board, black, start, last_ms = Board(), False, time.monotonic(), -1
+    board, start, last_ms = Board(), time.monotonic(), -1
+    mouse = {"down": False, "pos": None, "last": 0.0, "events": []}
+
+    def on_mouse(event, x, y, flags, _):
+        if event == cv2.EVENT_LBUTTONDOWN:
+            mouse["down"] = True
+        elif event == cv2.EVENT_LBUTTONUP:
+            mouse["down"] = False
+        elif event != cv2.EVENT_MOUSEMOVE:
+            return
+        mouse["last"] = time.monotonic()
+        mouse["events"].append(("draw" if mouse["down"] else "idle", (x, y)))
+
     cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
+    cv2.resizeWindow(WINDOW, W, H)
+    cv2.setMouseCallback(WINDOW, on_mouse)
+    cv2.setWindowProperty(WINDOW, cv2.WND_PROP_TOPMOST, 1)
+    full, frames = False, 0
     with vision.HandLandmarker.create_from_options(options) as detector:
         while True:
             ok, frame = camera.read()
             if not ok:
-                break
-            frame = cv2.flip(frame, 1)
-            h, w = frame.shape[:2]
+                fail("Kameradan tasvir kelmayapti.")
+            frame = fit(cv2.flip(frame, 1))
             image = mp.Image(image_format=mp.ImageFormat.SRGB,
                              data=cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
             last_ms = max(last_ms + 1, int((time.monotonic() - start) * 1000))
             result = detector.detect_for_video(image, last_ms)
 
-            mode, point = "idle", None
-            if result.hand_landmarks:
-                lm = result.hand_landmarks[0]
-                mode = gesture(lm)
-                tip = lm[9] if mode == "erase" else lm[8]
-                point = (tip.x * w, tip.y * h)
-            board.update(mode, point)
+            events, mouse["events"] = mouse["events"], []
+            if events or mouse["down"] or time.monotonic() - mouse["last"] < 1.0:
+                for mode, pos in events:  # sichqoncha ishlayotganda qol hisobga olinmaydi
+                    board.pointer(mode, pos, mouse=True)
+            else:
+                mode, point = "idle", None
+                if result.hand_landmarks:
+                    lm = result.hand_landmarks[0]
+                    mode = gesture(lm)
+                    tip = lm[9] if mode == "erase" else lm[8]
+                    point = (stretch(tip.x, W), stretch(tip.y, H))
+                board.pointer(mode, point)
 
-            view = np.zeros_like(frame) if black else frame
-            for shape in board.shapes:
-                geometry.draw(view, shape)
-            if len(board.stroke) > 1:
-                geometry.draw(view, ("free", board.stroke), (0, 255, 0))
-            if point:
-                color = {"draw": (0, 255, 0), "erase": (0, 0, 255)}.get(mode, (255, 255, 255))
-                cv2.circle(view, (int(point[0]), int(point[1])),
-                           50 if mode == "erase" else 10, color, 2)
-            cv2.putText(view, HELP, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7,
-                        (255, 255, 255), 2, cv2.LINE_AA)
-            cv2.imshow(WINDOW, view)
+            cv2.imshow(WINDOW, board.render(frame))
+            frames += 1
+            if frames == 10:  # ochilganda oldinga chiqsin, keyin boshqa oynalarga xalaqit bermasin
+                cv2.setWindowProperty(WINDOW, cv2.WND_PROP_TOPMOST, 0)
 
             key = cv2.waitKey(1) & 0xFF
             if key in (ord("q"), 27) or cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
                 break
-            if key == ord("c"):
-                board.shapes, board.stroke = [], []
-            elif key == ord("z") and board.shapes:
-                board.shapes.pop()
-            elif key == ord("t"):
-                board.correct = not board.correct
-            elif key == ord("b"):
-                black = not black
+            if key == ord("z"):
+                board.undo()
+            elif key == ord("c"):
+                board.clear()
             elif key == ord("s"):
-                ok, png = cv2.imencode(".png", view)
-                Path(f"chizma_{int(time.time())}.png").write_bytes(png.tobytes())
+                board.save()
+            elif key == ord("b"):
+                board.back = (board.back + 1) % 3
+            elif key == ord("f"):
+                full = not full
+                cv2.setWindowProperty(WINDOW, cv2.WND_PROP_FULLSCREEN,
+                                      cv2.WINDOW_FULLSCREEN if full else cv2.WINDOW_NORMAL)
     camera.release()
     cv2.destroyAllWindows()
 
